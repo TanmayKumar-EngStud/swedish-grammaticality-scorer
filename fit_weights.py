@@ -3,13 +3,16 @@
     python fit_weights.py                                   # uses outputs/stage1/final
     python fit_weights.py --push-to-hub USER/swedish-grammaticality-modernbert-large
 
-The stage-1 model stays frozen. It scores the held-out "stage2" split (sentences it never saw in
-training), and we pick the weights w_i in [0, 1] that make
+The stage-1 model stays frozen. We pick the weights w_i in [0, 1] that make
 
     score = prod_i (1 - w_i * p_i)
 
-best match the grammatical / ungrammatical labels (lowest binary cross-entropy). There are only as
-many numbers as error types, so this takes seconds. The weights are written to
+as close as possible (lowest mean squared error) to the target scores of a split the network
+never trained on. By default that is "starter": the assignment's 478 examples with graded scores
+(about 0.95 for good text, 0.39 with one error, 0.23 with two, 0.09 with three), the only data
+in the style of the hidden test set. For comparison, a second set of weights is fitted on
+"stage2" (5,000 held-out DaLAJ/ScaLA sentences with binary targets). There are only as many
+numbers as error types, so fitting takes seconds. The chosen weights are written to
 error_weights.json in the model folder, which predict.py reads.
 """
 
@@ -26,17 +29,15 @@ from sklearn.metrics import accuracy_score, roc_auc_score
 from predict import WEIGHTS_FILE, combine, error_probabilities, load_model
 from train import load_data
 
-EPS = 1e-6
+
+def squared_error(weights: np.ndarray, probs: np.ndarray, targets: np.ndarray) -> float:
+    return float(np.mean((combine(probs, weights) - targets) ** 2))
 
 
-def log_loss(weights: np.ndarray, probs: np.ndarray, labels: np.ndarray) -> float:
-    scores = np.clip(combine(probs, weights), EPS, 1 - EPS)
-    return -np.mean(labels * np.log(scores) + (1 - labels) * np.log(1 - scores))
-
-
-def fit(probs: np.ndarray, labels: np.ndarray) -> np.ndarray:
+def fit(probs: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """Weights in [0, 1] that minimise the squared error between the scores and the targets."""
     start = np.full(probs.shape[1], 0.5)
-    result = minimize(log_loss, start, args=(probs, labels), method="L-BFGS-B", bounds=[(0, 1)] * probs.shape[1])
+    result = minimize(squared_error, start, args=(probs, targets), method="L-BFGS-B", bounds=[(0, 1)] * probs.shape[1])
     return result.x
 
 
@@ -52,6 +53,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", default="outputs/stage1/final", help="stage-1 model folder")
     parser.add_argument("--dataset", default="data/processed", help="local dir from data.py, or a Hub dataset ID")
+    parser.add_argument("--fit-on", choices=["starter", "stage2"], default="starter",
+                        help="split whose weights are shipped; the other is reported for comparison")
     parser.add_argument("--push-to-hub", metavar="REPO_ID", help="publish the model folder, with its weights, to the Hub")
     parser.add_argument("--max-samples", type=int, help="shrink every split, for quick smoke tests")
     args = parser.parse_args()
@@ -59,28 +62,30 @@ def main():
     data = load_data(args.dataset, args.max_samples)
     tokenizer, model = load_model(args.model)
     names = [model.config.id2label[i] for i in range(model.config.num_labels)]
+    probs = {split: error_probabilities(data[split]["text"], tokenizer, model)
+             for split in ("starter", "stage2", "validation", "test")}
 
-    def probs_and_labels(split):
-        return error_probabilities(data[split]["text"], tokenizer, model), np.array(data[split]["label"])
+    candidates = {split: fit(probs[split], np.array(data[split]["score"])) for split in ("starter", "stage2")}
+    candidates["all_ones"] = np.ones(len(names))  # the untuned rule, as a reference
+    report = {"shipped": args.fit_on,
+              "weights": {k: dict(zip(names, w.round(4).tolist())) for k, w in candidates.items()}}
 
-    probs, labels = probs_and_labels("stage2")
-    weights = fit(probs, labels)
-    print("Weights:", ", ".join(f"{n}={w:.3f}" for n, w in zip(names, weights)))
-
-    # Compare the tuned weights with the untuned rule (every w_i = 1) on unseen splits.
-    report = {"weights": dict(zip(names, weights.round(4).tolist()))}
+    # Compare every set of weights on the DaLAJ/ScaLA splits that no step has trained on.
     for split in ("validation", "test"):
-        p, y = probs_and_labels(split)
-        report[split] = {"tuned": metrics(combine(p, weights), y), "all_ones": metrics(combine(p, np.ones_like(weights)), y)}
-        for source in sorted(set(data[split]["source"])):
-            mask = np.array(data[split]["source"]) == source
-            report[split][f"tuned_{source}"] = metrics(combine(p[mask], weights), y[mask])
+        labels, sources = np.array(data[split]["label"]), np.array(data[split]["source"])
+        report[split] = {}
+        for name, w in candidates.items():
+            scores = combine(probs[split], w)
+            report[split][name] = metrics(scores, labels)
+            for source in sorted(set(sources)):
+                report[split][f"{name}_{source}"] = metrics(scores[sources == source], labels[sources == source])
     print(json.dumps(report, indent=2))
 
+    weights = candidates[args.fit_on]
     folder = Path(args.model)
-    (folder / WEIGHTS_FILE).write_text(json.dumps(report["weights"], indent=2) + "\n")
+    (folder / WEIGHTS_FILE).write_text(json.dumps(dict(zip(names, weights.round(4).tolist())), indent=2) + "\n")
     (folder / "stage2_metrics.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Wrote {folder / WEIGHTS_FILE}")
+    print(f"Wrote {folder / WEIGHTS_FILE} (fitted on {args.fit_on})")
 
     if args.push_to_hub:
         upload_folder(repo_id=args.push_to_hub, folder_path=folder, ignore_patterns=["training_args.bin"],

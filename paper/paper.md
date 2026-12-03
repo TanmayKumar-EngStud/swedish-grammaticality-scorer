@@ -15,7 +15,7 @@ We chose a fine-tuned encoder over the two main alternatives:
 - **Frozen embeddings with a regressor** (the starter baseline): the encoder never learns which token-level cues signal an error.
 - **Decoder perplexity**: it confuses rare but correct words with errors and is slower per sample.
 
-Splitting the work into error detection and scoring gives the model explicit supervision about *what* is wrong. It also makes the score interpretable: every prediction comes with per-type probabilities, and every weight says how much an error of that type costs. The weights are fitted on 5,000 training sentences that stage 1 never saw. Stage 1's probabilities are over-confident on its own training data, so weights fitted there would over-trust them.
+Splitting the work into error detection and scoring gives the model explicit supervision about *what* is wrong. It also makes the score interpretable: every prediction comes with per-type probabilities, and every weight says how much an error of that type costs. The weights are fitted on the assignment's 478 graded starter examples, which stage 1 never saw. Their grades compound much like the product rule: the average score is 0.95 for good text, 0.39 with one error, 0.23 with two and 0.09 with three. Fitting on data the network was trained on would not work, because stage 1 is over-confident there and the weights would over-trust it.
 
 ## Data
 
@@ -26,9 +26,11 @@ We combine two public acceptability datasets and keep their official splits (dat
 
 We stripped whitespace and dropped ten incorrect DaLAJ rows whose error tag was missing or unusable. We also removed duplicated texts across splits: 4 validation rows that also appear in test, and 57 training rows that also appear in validation, test or the stage-2 slice. The final splits are 37,962 train, 5,000 stage-2, 4,953 validation and 6,418 test rows, balanced between grammatical and ungrammatical sentences. Grammatical sentences have target 1 and no error types. Both sources are pinned to exact Hub commits.
 
+To fit the stage-2 weights we add the assignment's **478 starter training examples** (pinned to a fixed commit of the assignment repository). Their targets are graded scores rather than binary labels: about 0.95 for good text and 0.0–0.55 for text with one to three inserted errors. They are used only for the six weights, never for training the network, and the starter test set is used only for evaluation.
+
 ## Experiments
 
-Training ran on a Kaggle notebook with 2×NVIDIA T4 GPUs in fp16, with seed 42. Stage 1 used an effective batch of 32, learning rate 3e-5 with linear decay and 6% warmup, 2 epochs, and checkpoints chosen by validation ROC-AUC for detecting *any* error. In stage 2, the six weights were fitted with L-BFGS-B within the bounds [0, 1], minimising binary cross-entropy between the score and the grammatical / ungrammatical label on the `stage2` split. As an ablation, we compare the tuned weights with the untuned rule (all wᵢ = 1).
+Training ran on a Kaggle notebook with 2×NVIDIA T4 GPUs in fp16, with seed 42. Stage 1 used an effective batch of 32, learning rate 3e-5 with linear decay and 6% warmup, 2 epochs, and checkpoints chosen by validation ROC-AUC for detecting *any* error. In stage 2, the six weights were fitted with L-BFGS-B within the bounds [0, 1], minimising the mean squared error between the score and the graded starter scores. As ablations, we compare three sets of weights on the DaLAJ/ScaLA validation and test splits: weights fitted on 5,000 held-out DaLAJ/ScaLA sentences with binary targets (the `stage2` split), and the untuned rule (all wᵢ = 1).
 
 We evaluate on three test sets:
 

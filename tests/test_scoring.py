@@ -28,3 +28,11 @@ def test_fit_finds_bounded_weights_that_separate_the_classes():
     weights = fit(probs, labels)
     assert ((weights >= 0) & (weights <= 1)).all()
     assert weights[0] > weights[1:].max()  # the informative type gets the largest weight
+
+
+def test_fit_recovers_weights_from_graded_scores():
+    rng = np.random.default_rng(1)
+    true_weights = np.array([0.9, 0.2, 0.7, 0.5, 0.8, 0.1])
+    probs = rng.random((500, 6))
+    weights = fit(probs, combine(probs, true_weights))  # graded targets made by the rule itself
+    assert np.allclose(weights, true_weights, atol=0.02)

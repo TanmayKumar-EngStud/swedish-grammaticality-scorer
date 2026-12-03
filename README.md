@@ -28,29 +28,31 @@ The model downloads from the Hub on first use. Set `GRAMMAR_MODEL=path/to/model`
 
    **score = ∏ᵢ (1 − wᵢ · pᵢ)**
 
-   Every factor lies in [0, 1], so the score does too. A text with no likely errors scores close to 1. One certain error of type *i* lowers the score to 1 − wᵢ, and several errors compound. The six weights are fitted by [`fit_weights.py`](fit_weights.py) on 5,000 held-out sentences that stage 1 never saw, minimising binary cross-entropy against the grammatical / ungrammatical labels. They are stored in `error_weights.json` next to the model.
+   Every factor lies in [0, 1], so the score does too. A text with no likely errors scores close to 1. One certain error of type *i* lowers the score to 1 − wᵢ, and several errors compound. [`fit_weights.py`](fit_weights.py) fits the six weights by minimising the squared error against the **graded scores of the assignment's 478 starter training examples**. That's the only data in the style of the hidden test, and stage 1 never trained on it. The grades compound much like the rule does: about 0.95 for good text, 0.39 with one error, 0.23 with two and 0.09 with three. The weights are stored in `error_weights.json` next to the model. For comparison, a second set is fitted on 5,000 held-out DaLAJ/ScaLA sentences with binary targets.
 
 Stage 2 adds no inference cost, so the score is one encoder pass, and every prediction can explain itself through its error-type probabilities.
 
 ## Data
 
-[`data.py`](data.py) merges two public Swedish acceptability datasets, keeping each source's official splits:
+[`data.py`](data.py) merges two public Swedish acceptability datasets, keeping each source's official splits, and adds the assignment's graded starter examples:
 
 | Source | What it is | Licence |
 |---|---|---|
 | [DaLAJ-GED](https://huggingface.co/datasets/sprakbanken-se/superlim-2) (SuperLim 2) | Learner sentences from the SweLL corpus, each with one real error, plus correct sentences | CC BY 4.0 |
 | [ScaLA-sv](https://huggingface.co/datasets/mteb/scala_sv_classification) | UD Swedish-Talbanken sentences, half corrupted by deleting a word or swapping two neighbours | CC BY-SA 4.0 |
+| [Starter `train.jsonl`](https://github.com/nicher92/swedish_correctness_classifier) | The assignment's 478 example texts with graded scores (0–1), pinned to commit `a3f4f81` | from the assignment repo (no licence stated) |
 
 Error types come from DaLAJ's SweLL tags: M → morphology, L → lexical, S → syntax, P → punctuation. Orthographic errors (O) become *capitalization* when the error and its correction differ only in letter case (`även → Även`), and *spelling* otherwise. ScaLA's corruptions count as syntax.
 
 | Split | Rows | Used for |
 |---|---|---|
 | `train` | 37,962 | stage 1 |
-| `stage2` | 5,000 | fitting the weights |
+| `starter` | 478 | fitting the weights (graded scores) |
+| `stage2` | 5,000 | comparison weights (binary labels) |
 | `validation` | 4,953 | checkpoint selection |
 | `test` | 6,418 | reported results |
 
-Texts that also appear in a later split are removed, and both sources are pinned to exact Hub commits.
+Every row has a `score`. For DaLAJ and ScaLA it equals the binary label; for starter rows it is the assignment's graded score. Starter errors are only described in free text, so their `error_types` are left empty. Texts that also appear in a later split are removed, and every source is pinned to an exact commit. The starter *test* set is never used for training or fitting.
 
 ## Reproduce training
 

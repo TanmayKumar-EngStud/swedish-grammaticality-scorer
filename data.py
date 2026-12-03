@@ -1,19 +1,26 @@
-"""Build the training data: DaLAJ-GED + ScaLA-sv merged into one labelled dataset.
+"""Build the training data: DaLAJ-GED + ScaLA-sv + the assignment's graded starter examples.
 
 Every row gets:
 
-    text         the Swedish sentence
+    text         the Swedish text
     label        1 = grammatical, 0 = ungrammatical
-    error_types  the kinds of error in the sentence (empty when it is grammatical)
-    source       "dalaj" or "scala"
+    score        graded correctness in [0, 1]; for DaLAJ and ScaLA it equals the label
+    error_types  the kinds of error in the text (empty when it is grammatical)
+    source       "dalaj", "scala" or "starter"
 
 Error types come from DaLAJ's SweLL tags (O, M, L, S, P). Orthographic errors (O) are split
 into "capitalization" when the wrong span and its correction differ only in letter case, and
 "spelling" otherwise. ScaLA's corruptions (a deleted word, two swapped words) are "syntax".
 
-Splits follow each source's official train / validation / test splits. A random slice of the
-training data is held out as "stage2", so the stage-2 scorer is fitted on sentences that the
-stage-1 error detector never saw. Texts that also occur in a later split are dropped.
+Splits:
+    train, validation, test   DaLAJ + ScaLA, following each source's official splits (stage 1)
+    stage2                    5,000 rows held out from train; a binary-label check for the weights
+    starter                   the assignment's 478 graded training examples, used to fit the
+                              stage-2 weights. Their errors are only described in free text,
+                              so error_types is left empty for them.
+
+Texts that also occur in a later split are dropped. The assignment's starter *test* set is
+never included: it is kept for evaluation.
 
 Usage:
     python data.py                                   # save to data/processed
@@ -21,8 +28,11 @@ Usage:
 """
 
 import argparse
+import json
 from collections import Counter
+from urllib.request import urlopen
 
+import numpy as np
 from datasets import ClassLabel, Dataset, DatasetDict, Features, List, Value, concatenate_datasets, load_dataset
 
 OUTPUT_DIR = "data/processed"
@@ -35,6 +45,7 @@ SWELL_TAGS = {"M": "morphology", "L": "lexical", "S": "syntax", "P": "punctuatio
 FEATURES = Features({
     "text": Value("string"),
     "label": ClassLabel(names=["ungrammatical", "grammatical"]),
+    "score": Value("float32"),
     "error_types": List(ClassLabel(names=ERROR_TYPES)),
     "source": Value("string"),
 })
@@ -44,6 +55,8 @@ DALAJ = ("sprakbanken-se/superlim-2", "dalaj-ged-superlim")
 DALAJ_REVISION = "e70516a7f2397b68e4f2bef3cb984944b1c670eb"
 SCALA = "mteb/scala_sv_classification"
 SCALA_REVISION = "aded78beae37445bf3917102d0b332049cfc8c99"
+STARTER_URL = ("https://raw.githubusercontent.com/nicher92/swedish_correctness_classifier/"
+               "a3f4f81b16694473f528975f20939e4ca586c88a/data/train.jsonl")
 
 
 def dalaj_error_types(meta: dict) -> list[str]:
@@ -66,6 +79,7 @@ def load_dalaj(revision: str = DALAJ_REVISION) -> DatasetDict:
         lambda r: {
             "text": r["sentence"].strip(),
             "label": 1 - r["label"],
+            "score": 1.0 - r["label"],
             "error_types": dalaj_error_types(r["meta"]) if r["label"] == 1 else [],
             "source": "dalaj",
         },
@@ -84,10 +98,28 @@ def load_scala(revision: str = SCALA_REVISION) -> DatasetDict:
         lambda r: {
             "text": r["text"].strip(),
             "label": int(r["label"] == "correct"),
+            "score": float(r["label"] == "correct"),
             "error_types": [] if r["label"] == "correct" else ["syntax"],
             "source": "scala",
         },
         remove_columns=ds["train"].column_names,
+        features=FEATURES,
+    )
+
+
+def load_starter(url: str = STARTER_URL) -> Dataset:
+    """The assignment's 478 starter training texts with graded scores (pinned to one commit)."""
+    with urlopen(url) as response:
+        ds = Dataset.from_list([json.loads(line) for line in response.read().decode("utf-8").splitlines() if line])
+    return ds.map(
+        lambda r: {
+            "text": r["text"].strip(),
+            "label": int(r["label"] == "good"),
+            "score": r["score"],
+            "error_types": [],
+            "source": "starter",
+        },
+        remove_columns=ds.column_names,
         features=FEATURES,
     )
 
@@ -109,6 +141,7 @@ def build() -> DatasetDict:
     return DatasetDict(
         train=drop_leaked(holdout["train"], holdout["test"]),
         stage2=holdout["test"],
+        starter=load_starter(),
         validation=validation,
         test=merged["test"],
     )
@@ -118,7 +151,8 @@ def describe(ds: DatasetDict) -> None:
     for split, part in ds.items():
         labels = Counter(part["label"])
         types = Counter(ERROR_TYPES[t] for row in part["error_types"] for t in row)
-        print(f"{split:<10} {len(part):>6} rows  good={labels[1]:<6} poor={labels[0]:<6} " +
+        print(f"{split:<10} {len(part):>6} rows  good={labels[1]:<6} poor={labels[0]:<6} "
+              f"mean score={np.mean(part['score']):.2f}  " +
               " ".join(f"{t}={types[t]}" for t in ERROR_TYPES))
 
 
