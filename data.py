@@ -1,20 +1,28 @@
-"""Build the training data: DaLAJ-GED + ScaLA-sv + the assignment's graded starter examples.
+"""Build the training data: DaLAJ-GED + ScaLA-sv + synthetic errors + the assignment's graded examples.
 
 Every row gets:
 
     text         the Swedish text
     label        1 = grammatical, 0 = ungrammatical
-    score        graded correctness in [0, 1]; for DaLAJ and ScaLA it equals the label
+    score        graded correctness in [0, 1], on the scale of the assignment's examples:
+                 0.95 for correct text, 0.39 / 0.23 / 0.09 for one / two / three errors
     error_types  the kinds of error in the text (empty when it is grammatical)
-    source       "dalaj", "scala" or "starter"
+    source       "dalaj", "scala", "synthetic" or "starter"
 
 Error types come from DaLAJ's SweLL tags (O, M, L, S, P). Orthographic errors (O) are split
 into "capitalization" when the wrong span and its correction differ only in letter case, and
-"spelling" otherwise. ScaLA's corruptions (a deleted word, two swapped words) are "syntax".
+"spelling" otherwise. ScaLA's corruptions (a deleted word, two swapped words) are "syntax". Every
+DaLAJ and ScaLA error sentence contains exactly one error, so it scores 0.39.
+
+Synthetic rows (corrupt.py) are copies of the correct DaLAJ and ScaLA sentences of the same split
+with one to three errors injected, mostly real DaLAJ learner errors moved to new sentences. They
+add multi-error text, the agreement and pronoun errors the assignment's examples are full of,
+and an "other" type for text that is poor without breaking a single rule (word salad, nonsense
+words). The learner errors and the vocabulary come from the training split only.
 
 Splits:
-    train, validation, test   DaLAJ + ScaLA, following each source's official splits (stage 1)
-    stage2                    5,000 rows held out from train; a binary-label check for the weights
+    train, validation, test   DaLAJ + ScaLA + synthetic, following each source's official splits
+    stage2                    5,000 rows held out from train; a check for the stage-2 weights
     starter                   the assignment's 478 graded training examples, used to fit the
                               stage-2 weights. Their errors are only described in free text,
                               so error_types is left empty for them.
@@ -35,11 +43,14 @@ from urllib.request import urlopen
 import numpy as np
 from datasets import ClassLabel, Dataset, DatasetDict, Features, List, Value, concatenate_datasets, load_dataset
 
+from corrupt import OTHER, SCORE_BY_ERRORS, Corruptor, build_vocabulary, mine_edits
+
 OUTPUT_DIR = "data/processed"
 SEED = 42
 STAGE2_SIZE = 5000
 
-ERROR_TYPES = ["spelling", "capitalization", "morphology", "lexical", "syntax", "punctuation"]
+ERROR_TYPES = ["spelling", "capitalization", "morphology", "lexical", "syntax", "punctuation", OTHER]
+GOOD_SCORE, ONE_ERROR_SCORE = SCORE_BY_ERRORS[0], SCORE_BY_ERRORS[1]
 SWELL_TAGS = {"M": "morphology", "L": "lexical", "S": "syntax", "P": "punctuation"}  # "O" is split below
 
 FEATURES = Features({
@@ -71,19 +82,32 @@ def dalaj_error_types(meta: dict) -> list[str]:
     return sorted(types, key=ERROR_TYPES.index)
 
 
-def load_dalaj(revision: str = DALAJ_REVISION) -> DatasetDict:
-    """DaLAJ-GED (SuperLim 2): learner sentences from SweLL. Its own label is 1 for *incorrect*."""
+def score_of(grammatical: bool) -> float:
+    return GOOD_SCORE if grammatical else ONE_ERROR_SCORE
+
+
+def load_dalaj_raw(revision: str = DALAJ_REVISION) -> DatasetDict:
     ds = load_dataset(*DALAJ, revision=revision)
-    ds = DatasetDict(train=ds["train"], validation=ds["dev"], test=ds["test"])
-    ds = ds.map(
+    return DatasetDict(train=ds["train"], validation=ds["dev"], test=ds["test"])
+
+
+def learner_edits(raw_train: Dataset):
+    """The (correction, mistake, error types) of every error in DaLAJ's training split."""
+    return mine_edits((r["meta"]["confusion_pair"]["correction"], r["meta"]["confusion_pair"]["incorrect_span"],
+                       dalaj_error_types(r["meta"])) for r in raw_train if r["label"] == 1)
+
+
+def load_dalaj(raw: DatasetDict) -> DatasetDict:
+    """DaLAJ-GED (SuperLim 2): learner sentences from SweLL. Its own label is 1 for *incorrect*."""
+    ds = raw.map(
         lambda r: {
             "text": r["sentence"].strip(),
             "label": 1 - r["label"],
-            "score": 1.0 - r["label"],
+            "score": score_of(r["label"] == 0),
             "error_types": dalaj_error_types(r["meta"]) if r["label"] == 1 else [],
             "source": "dalaj",
         },
-        remove_columns=ds["train"].column_names,
+        remove_columns=raw["train"].column_names,
         features=FEATURES,
     )
     # A handful of incorrect rows carry no usable tag ("" or "TA BORT"); drop them.
@@ -98,7 +122,7 @@ def load_scala(revision: str = SCALA_REVISION) -> DatasetDict:
         lambda r: {
             "text": r["text"].strip(),
             "label": int(r["label"] == "correct"),
-            "score": float(r["label"] == "correct"),
+            "score": score_of(r["label"] == "correct"),
             "error_types": [] if r["label"] == "correct" else ["syntax"],
             "source": "scala",
         },
@@ -130,20 +154,44 @@ def drop_leaked(split: Dataset, *later: Dataset) -> Dataset:
     return split.filter(lambda r: r["text"] not in seen)
 
 
+def synthesize(split: Dataset, corruptor: Corruptor) -> Dataset:
+    """One corrupted copy of every correct sentence in `split` (see corrupt.py)."""
+    rows = []
+    for text in split.filter(lambda r: r["label"] == 1)["text"]:
+        if corrupted := corruptor.corrupt(text):
+            new_text, types, score = corrupted
+            rows.append({"text": new_text, "label": 0, "score": score, "source": "synthetic",
+                         "error_types": sorted(types, key=ERROR_TYPES.index)})
+    return Dataset.from_list(rows, features=FEATURES)
+
+
 def build() -> DatasetDict:
-    parts = [load_dalaj(), load_scala()]
+    raw_dalaj = load_dalaj_raw()
+    parts = [load_dalaj(raw_dalaj), load_scala()]
     merged = {split: concatenate_datasets([p[split] for p in parts]) for split in ("train", "validation", "test")}
 
     validation = drop_leaked(merged["validation"], merged["test"])
     train = drop_leaked(merged["train"], validation, merged["test"])
     holdout = train.train_test_split(test_size=STAGE2_SIZE, seed=SEED)
+    train = drop_leaked(holdout["train"], holdout["test"])
+
+    # Learner errors and vocabulary come from the training split only; each split has its own seed.
+    edits = learner_edits(raw_dalaj["train"])
+    vocabulary = build_vocabulary(train.filter(lambda r: r["label"] == 1)["text"])
+    synthetic = {name: synthesize(part, Corruptor(edits, vocabulary, seed=SEED + offset))
+                 for offset, (name, part) in enumerate({"train": train, "validation": validation,
+                                                        "test": merged["test"]}.items())}
+    # Same leak rule as above: a synthetic text may not repeat a text of its own or a later split.
+    test = concatenate_datasets([merged["test"], drop_leaked(synthetic["test"], merged["test"])])
+    validation = concatenate_datasets([validation, drop_leaked(synthetic["validation"], validation, test)])
+    train = concatenate_datasets([train, drop_leaked(synthetic["train"], train, holdout["test"], validation, test)])
 
     return DatasetDict(
-        train=drop_leaked(holdout["train"], holdout["test"]),
+        train=train,
         stage2=holdout["test"],
         starter=load_starter(),
         validation=validation,
-        test=merged["test"],
+        test=test,
     )
 
 

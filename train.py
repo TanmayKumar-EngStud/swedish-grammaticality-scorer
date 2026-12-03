@@ -3,9 +3,12 @@
     python train.py                                   # one GPU (or CPU / Apple silicon for smoke tests)
     torchrun --nproc_per_node 2 train.py              # two GPUs, same effective batch size
 
-The model is a standard multi-label sequence classifier: one sigmoid output per error type
-(spelling, capitalization, morphology, lexical, syntax, punctuation). Stage 2, the score that
-combines these probabilities, is fitted afterwards by fit_weights.py.
+The model is a standard multi-label sequence classifier with one sigmoid output per error type
+(spelling, capitalization, morphology, lexical, syntax, punctuation, other) and one more output,
+"score", trained on the graded score of each text (0.95 correct, 0.39 / 0.23 / 0.09 with one /
+two / three errors, see data.py). Binary cross-entropy accepts such soft targets, so all outputs
+share one loss. predict.py uses the score output directly; the error-type outputs explain it, and
+fit_weights.py fits the product rule on them for comparison.
 
 Two details make the new classification head train quickly:
   * its output layer starts with zero weights and a bias equal to the log-odds of each error
@@ -28,6 +31,7 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from datasets import DatasetDict, load_dataset, load_from_disk  # noqa: E402
+from scipy.stats import spearmanr  # noqa: E402
 from sklearn.metrics import f1_score, roc_auc_score  # noqa: E402
 from transformers import (  # noqa: E402
     AutoModelForSequenceClassification,
@@ -38,8 +42,11 @@ from transformers import (  # noqa: E402
     set_seed,
 )
 
+from corrupt import SCORE_BY_ERRORS  # noqa: E402
 from data import ERROR_TYPES  # noqa: E402
 
+SCORE_OUTPUT = "score"  # the last output: the graded score itself
+OUTPUTS = [*ERROR_TYPES, SCORE_OUTPUT]
 HEAD_PREFIXES = ("head.", "classifier.")  # the newly initialised layers on top of the encoder
 BASE_MODEL = "AI-Sweden-Models/ModernBERT-large"
 BASE_REVISION = "0a09cfa4497b5bd27de448bdfee168f300dea96d"
@@ -73,18 +80,28 @@ def load_data(name: str, max_samples: int | None = None, seed: int = 42) -> Data
     return data
 
 
-def multi_hot(row: dict) -> dict:
-    return {"labels": [float(i in row["error_types"]) for i in range(len(ERROR_TYPES))]}
+def targets(row: dict) -> dict:
+    """One 0/1 target per error type, then the graded score."""
+    return {"labels": [float(i in row["error_types"]) for i in range(len(ERROR_TYPES))] + [row["score"]]}
+
+
+def auc(has_error: np.ndarray, error_score: np.ndarray) -> float:
+    """ROC-AUC, or NaN for a subset with one class only (e.g. synthetic rows, which all have errors)."""
+    return roc_auc_score(has_error, error_score) if len(set(has_error)) == 2 else float("nan")
 
 
 def compute_metrics(eval_pred) -> dict:
     probs = 1 / (1 + np.exp(-eval_pred.predictions))
-    labels = eval_pred.label_ids
-    per_type = f1_score(labels, probs > 0.5, average=None, zero_division=0)
+    type_probs, score = probs[:, :-1], probs[:, -1]
+    type_labels, target = eval_pred.label_ids[:, :-1], eval_pred.label_ids[:, -1]
+    has_error = target < (SCORE_BY_ERRORS[0] + SCORE_BY_ERRORS[1]) / 2  # correct texts score 0.95, others at most 0.39
+    per_type = f1_score(type_labels, type_probs > 0.5, average=None, zero_division=0)
     return {
-        "error_auc": roc_auc_score(labels.max(1), probs.max(1)),  # does it notice that *some* error is present?
+        "spearman": spearmanr(target, score).correlation,  # does the score rank texts like the graded targets?
+        "error_auc": auc(has_error, 1 - score),  # does a low score mean *some* error is present?
+        "type_auc": auc(has_error, type_probs.max(1)),  # the same, from the error-type outputs
         "macro_f1": per_type.mean(),
-        **{f"f1_{name}": score for name, score in zip(ERROR_TYPES, per_type)},
+        **{f"f1_{name}": f1 for name, f1 in zip(ERROR_TYPES, per_type)},
     }
 
 
@@ -126,20 +143,20 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
     data = load_data(args.dataset, args.max_train_samples, args.seed)
     # keep_in_memory: with torchrun, every process maps the data; this stops them writing the same cache files.
-    data = data.map(multi_hot, keep_in_memory=True).map(
+    data = data.map(targets, keep_in_memory=True).map(
         lambda b: tokenizer(b["text"], truncation=True, max_length=args.max_length), batched=True, keep_in_memory=True)
     data = data.select_columns(["input_ids", "attention_mask", "labels", "source"])
 
     model = AutoModelForSequenceClassification.from_pretrained(
         BASE_MODEL,
         revision=BASE_REVISION,
-        problem_type="multi_label_classification",  # sigmoid + binary cross-entropy per error type
-        num_labels=len(ERROR_TYPES),
-        id2label=dict(enumerate(ERROR_TYPES)),
-        label2id={name: i for i, name in enumerate(ERROR_TYPES)},
+        problem_type="multi_label_classification",  # sigmoid + binary cross-entropy per output
+        num_labels=len(OUTPUTS),
+        id2label=dict(enumerate(OUTPUTS)),
+        label2id={name: i for i, name in enumerate(OUTPUTS)},
     )
     # The default initialisation gives large random logits (std ~4) that the encoder's small learning
-    # rate takes thousands of steps to undo. Start from "predict each type's base rate" instead.
+    # rate takes thousands of steps to undo. Start from "predict each output's mean" instead.
     with torch.no_grad():
         model.classifier.weight.zero_()
         model.classifier.bias.copy_(torch.from_numpy(prior_logits(np.array(data["train"]["labels"]))))
@@ -162,7 +179,7 @@ def main():
         save_total_limit=2,
         save_only_model=True,  # no optimizer state: 1.6 GB per checkpoint instead of ~5 GB (Kaggle has 20 GB)
         load_best_model_at_end=True,
-        metric_for_best_model="error_auc",
+        metric_for_best_model="spearman",
         logging_steps=50,
         seed=args.seed,
         data_seed=args.seed,

@@ -1,4 +1,4 @@
-"""Stage 2: tune the weight of each error type in the final score.
+"""Stage 2: tune the weight of each error type in the product rule.
 
     python fit_weights.py                                   # uses outputs/stage1/final
     python fit_weights.py --push-to-hub USER/swedish-grammaticality-modernbert-large
@@ -11,9 +11,11 @@ as close as possible (lowest mean squared error) to the target scores of a split
 never trained on. By default that is "starter": the assignment's 478 examples with graded scores
 (about 0.95 for good text, 0.39 with one error, 0.23 with two, 0.09 with three), the only data
 in the style of the hidden test set. For comparison, a second set of weights is fitted on
-"stage2" (5,000 held-out DaLAJ/ScaLA sentences with binary targets). There are only as many
+"stage2" (5,000 held-out DaLAJ/ScaLA sentences, scored 0.95 or 0.39). There are only as many
 numbers as error types, so fitting takes seconds. The chosen weights are written to
-error_weights.json in the model folder, which predict.py reads.
+error_weights.json in the model folder, which predict.py reads for models without a score
+output (the first version). For models with one, the weights only serve as a comparison: the
+report puts the score output next to every set of weights.
 """
 
 import argparse
@@ -26,7 +28,7 @@ from scipy.optimize import minimize
 from scipy.stats import spearmanr
 from sklearn.metrics import accuracy_score, roc_auc_score
 
-from predict import WEIGHTS_FILE, combine, error_probabilities, load_model
+from predict import WEIGHTS_FILE, combine, error_types, load_model, output_probabilities, split_outputs
 from train import load_data
 
 
@@ -41,10 +43,11 @@ def fit(probs: np.ndarray, targets: np.ndarray) -> np.ndarray:
     return result.x
 
 
-def metrics(scores: np.ndarray, labels: np.ndarray) -> dict:
+def metrics(scores: np.ndarray, labels: np.ndarray, targets: np.ndarray) -> dict:
+    """Binary metrics against the good/poor label, and the rank correlation with the graded score."""
     return {
-        "roc_auc": roc_auc_score(labels, scores),
-        "spearman": spearmanr(labels, scores).correlation,
+        "roc_auc": roc_auc_score(labels, scores) if len(set(labels)) == 2 else float("nan"),
+        "spearman": spearmanr(targets, scores).correlation,
         "accuracy": accuracy_score(labels, scores > 0.5),
     }
 
@@ -61,24 +64,30 @@ def main():
 
     data = load_data(args.dataset, args.max_samples)
     tokenizer, model = load_model(args.model)
-    names = [model.config.id2label[i] for i in range(model.config.num_labels)]
-    probs = {split: error_probabilities(data[split]["text"], tokenizer, model)
-             for split in ("starter", "stage2", "validation", "test")}
+    names = error_types(model)
+    outputs = {split: split_outputs(output_probabilities(data[split]["text"], tokenizer, model), model)
+               for split in ("starter", "stage2", "validation", "test")}
+    probs = {split: error_probs for split, (error_probs, _) in outputs.items()}
 
     candidates = {split: fit(probs[split], np.array(data[split]["score"])) for split in ("starter", "stage2")}
     candidates["all_ones"] = np.ones(len(names))  # the untuned rule, as a reference
     report = {"shipped": args.fit_on,
               "weights": {k: dict(zip(names, w.round(4).tolist())) for k, w in candidates.items()}}
 
-    # Compare every set of weights on the DaLAJ/ScaLA splits that no step has trained on.
-    for split in ("validation", "test"):
-        labels, sources = np.array(data[split]["label"]), np.array(data[split]["source"])
+    # Compare every set of weights, and the score output if the model has one, on splits that no
+    # step has trained or fitted on (and on the starter examples, where the score output is unfitted).
+    for split in ("starter", "validation", "test"):
+        labels, targets = np.array(data[split]["label"]), np.array(data[split]["score"])
+        sources = np.array(data[split]["source"])
+        scores = {name: combine(probs[split], w) for name, w in candidates.items()}
+        if outputs[split][1] is not None:
+            scores["score_output"] = outputs[split][1]
         report[split] = {}
-        for name, w in candidates.items():
-            scores = combine(probs[split], w)
-            report[split][name] = metrics(scores, labels)
-            for source in sorted(set(sources)):
-                report[split][f"{name}_{source}"] = metrics(scores[sources == source], labels[sources == source])
+        for name, values in scores.items():
+            report[split][name] = metrics(values, labels, targets)
+            for source in sorted(set(sources)) if len(set(sources)) > 1 else []:
+                keep = sources == source
+                report[split][f"{name}_{source}"] = metrics(values[keep], labels[keep], targets[keep])
     print(json.dumps(report, indent=2))
 
     weights = candidates[args.fit_on]

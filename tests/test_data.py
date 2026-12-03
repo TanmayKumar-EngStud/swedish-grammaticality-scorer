@@ -32,4 +32,4 @@ def test_unknown_tags_are_ignored():
 
 def test_error_type_order_is_stable():
     # The model's output heads are indexed by this list; changing it breaks published checkpoints.
-    assert ERROR_TYPES == ["spelling", "capitalization", "morphology", "lexical", "syntax", "punctuation"]
+    assert ERROR_TYPES == ["spelling", "capitalization", "morphology", "lexical", "syntax", "punctuation", "other"]
