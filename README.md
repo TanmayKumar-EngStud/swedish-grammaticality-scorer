@@ -1,0 +1,108 @@
+# Swedish Grammaticality Scorer
+
+Reads Swedish text and returns a score from 0 to 1: well-written Swedish scores high, text with grammatical errors scores low. Built for the [Swedish Grammaticality Scoring assignment](https://nicher92.github.io/swedish_correctness_classifier/).
+
+- **Model:** [`HF_USERNAME/swedish-grammaticality-modernbert-large`](https://huggingface.co/HF_USERNAME/swedish-grammaticality-modernbert-large), 395M parameters
+- **Data:** [`HF_USERNAME/swedish-grammaticality`](https://huggingface.co/datasets/HF_USERNAME/swedish-grammaticality)
+- **Paper:** [`paper/paper.md`](paper/paper.md)
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+python predict.py --input test.jsonl --output scores.jsonl
+```
+
+Each line of `test.jsonl` is `{"id": ..., "text": "..."}`; each line of `scores.jsonl` is `{"id": ..., "score": 0.97}`. Add `--error-types` to also see which kinds of error the model found:
+
+```json
+{"id": 7, "score": 0.21, "error_types": {"spelling": 0.03, "capitalization": 0.01, "morphology": 0.91, "lexical": 0.05, "syntax": 0.08, "punctuation": 0.02}}
+```
+
+The model downloads from the Hub on first use. Set `GRAMMAR_MODEL=path/to/model` to use a local checkpoint instead.
+
+## How it works
+
+1. **Stage 1: error detection.** [AI-Sweden-Models/ModernBERT-large](https://huggingface.co/AI-Sweden-Models/ModernBERT-large) is fine-tuned as a multi-label classifier. For each text it outputs pᵢ, the probability that the text contains an error of type *i*: spelling, capitalization, morphology, lexical, syntax or punctuation.
+2. **Stage 2: scoring.** The stage-1 model is frozen. Each error type gets a weight wᵢ ∈ [0, 1], and the score is
+
+   **score = ∏ᵢ (1 − wᵢ · pᵢ)**
+
+   Every factor lies in [0, 1], so the score does too. A text with no likely errors scores close to 1. One certain error of type *i* lowers the score to 1 − wᵢ, and several errors compound. The six weights are fitted by [`fit_weights.py`](fit_weights.py) on 5,000 held-out sentences that stage 1 never saw, minimising binary cross-entropy against the grammatical / ungrammatical labels. They are stored in `error_weights.json` next to the model.
+
+Stage 2 adds no inference cost, so the score is one encoder pass, and every prediction can explain itself through its error-type probabilities.
+
+## Data
+
+[`data.py`](data.py) merges two public Swedish acceptability datasets, keeping each source's official splits:
+
+| Source | What it is | Licence |
+|---|---|---|
+| [DaLAJ-GED](https://huggingface.co/datasets/sprakbanken-se/superlim-2) (SuperLim 2) | Learner sentences from the SweLL corpus, each with one real error, plus correct sentences | CC BY 4.0 |
+| [ScaLA-sv](https://huggingface.co/datasets/mteb/scala_sv_classification) | UD Swedish-Talbanken sentences, half corrupted by deleting a word or swapping two neighbours | CC BY-SA 4.0 |
+
+Error types come from DaLAJ's SweLL tags: M → morphology, L → lexical, S → syntax, P → punctuation. Orthographic errors (O) become *capitalization* when the error and its correction differ only in letter case (`även → Även`), and *spelling* otherwise. ScaLA's corruptions count as syntax.
+
+| Split | Rows | Used for |
+|---|---|---|
+| `train` | 37,962 | stage 1 |
+| `stage2` | 5,000 | fitting the weights |
+| `validation` | 4,953 | checkpoint selection |
+| `test` | 6,418 | reported results |
+
+Texts that also appear in a later split are removed, and both sources are pinned to exact Hub commits.
+
+## Reproduce training
+
+The published model was trained in a Kaggle notebook on 2×T4 GPUs: open [`notebooks/train_kaggle.ipynb`](notebooks/train_kaggle.ipynb) on Kaggle and follow its first cell. To run the same steps on any CUDA machine:
+
+```bash
+pip install -r requirements.txt
+python data.py --push-to-hub HF_USERNAME/swedish-grammaticality
+torchrun --nproc_per_node 2 train.py          # or: python train.py  (one GPU)
+python fit_weights.py --push-to-hub HF_USERNAME/swedish-grammaticality-modernbert-large
+```
+
+| Stage 1 setting | Value |
+|---|---|
+| Effective batch size | 32 (16 per GPU × 2 GPUs) |
+| Learning rate | 3e-5, linear decay, 6% warmup |
+| Epochs | 2 |
+| Max length | 256 tokens |
+| Weight decay | 0.01 |
+| Precision | fp16 on T4 |
+| Checkpoint selection | validation ROC-AUC for "contains any error" |
+| Seed | 42 |
+
+Dependencies are pinned in [`requirements.txt`](requirements.txt). For a quick CPU or Apple-silicon smoke test, add `--max-train-samples 48 --max-steps 3` to `train.py` and `--max-samples 48` to `fit_weights.py`.
+
+## Evaluate
+
+Run the assignment's starter evaluator against this repo:
+
+```bash
+git clone https://github.com/nicher92/swedish_correctness_classifier.git starter
+cd starter && python evaluate.py --repo ../swedish-grammaticality-scorer
+```
+
+The training scripts also write `stage1_metrics.json` and `stage2_metrics.json` into the model folder. Those cover the DaLAJ and ScaLA test sets, overall and per source.
+
+## Results
+
+| Test set | Spearman | ROC-AUC | Samples/min | Hardware |
+|---|---|---|---|---|
+| Starter `test.jsonl` (120) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| DaLAJ + ScaLA test (6,418) | _TBD_ | _TBD_ | n/a | Kaggle T4 |
+| Starter baseline (frozen ModernBERT + SVR) | 0.528 | 0.783 | 714 | laptop CPU |
+
+## Repository layout
+
+```
+data.py                        build and publish the dataset
+train.py                       stage 1: fine-tune the error-type classifier
+fit_weights.py                 stage 2: tune the error-type weights of the score
+predict.py                     the submission interface
+tests/                         unit tests (python -m pytest -q tests)
+notebooks/train_kaggle.ipynb   end-to-end training on Kaggle
+paper/paper.md                 the short paper
+```

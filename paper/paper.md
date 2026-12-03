@@ -1,0 +1,65 @@
+# Scoring Swedish Grammaticality with Error-Type Supervision
+
+*Draft. Numbers marked TBD are filled in after the Kaggle training run.*
+
+## Approach
+
+We fine-tune **AI-Sweden-Models/ModernBERT-large** (395M parameters), a Swedish-native encoder, in two stages. In **stage 1**, the encoder and a multi-label head learn to detect six error types: spelling, capitalization, morphology, lexical, syntax and punctuation. For each text the model outputs pᵢ, the probability that it contains an error of type *i*. In **stage 2**, the model is frozen and the score is computed with a fixed rule that has one tunable weight per type:
+
+$$\text{score} = \prod_{i=1}^{6} (1 - w_i\, p_i), \qquad w_i \in [0, 1].$$
+
+Every factor lies in [0, 1], so the score does too. A text with no likely errors scores close to 1, one certain error of type *i* lowers it to 1 − wᵢ, and several errors compound. We first considered a linear rule, score = 1 − Σ wᵢpᵢ with Σ wᵢ ≤ 1. It keeps the score in [0, 1] as well, but the weights share a budget of one. With six types, a sentence with a single certain error would still score about 0.83. The product rule lets each weight range over [0, 1] independently.
+
+We chose a fine-tuned encoder over the two main alternatives:
+
+- **Frozen embeddings with a regressor** (the starter baseline): the encoder never learns which token-level cues signal an error.
+- **Decoder perplexity**: it confuses rare but correct words with errors and is slower per sample.
+
+Splitting the work into error detection and scoring gives the model explicit supervision about *what* is wrong. It also makes the score interpretable: every prediction comes with per-type probabilities, and every weight says how much an error of that type costs. The weights are fitted on 5,000 training sentences that stage 1 never saw. Stage 1's probabilities are over-confident on its own training data, so weights fitted there would over-trust them.
+
+## Data
+
+We combine two public acceptability datasets and keep their official splits (dataset on the Hub: `HF_USERNAME/swedish-grammaticality`):
+
+- **DaLAJ-GED** (SuperLim 2; CC BY 4.0) contains sentences from the SweLL learner corpus. Each incorrect sentence carries one real learner error, and the correct sentences come from COCTAILL course texts. Its SweLL tags give our error types directly: M → morphology, L → lexical, S → syntax, P → punctuation. Orthographic errors (O) become *capitalization* when the error and its correction differ only in letter case (`även → Även`), and *spelling* otherwise.
+- **ScaLA-sv** (CC BY-SA 4.0) contains UD Swedish-Talbanken sentences, half of them corrupted by deleting a word or swapping two neighbouring words. We label these corruptions as *syntax*.
+
+We stripped whitespace and dropped ten incorrect DaLAJ rows whose error tag was missing or unusable. We also removed duplicated texts across splits: 4 validation rows that also appear in test, and 57 training rows that also appear in validation, test or the stage-2 slice. The final splits are 37,962 train, 5,000 stage-2, 4,953 validation and 6,418 test rows, balanced between grammatical and ungrammatical sentences. Grammatical sentences have target 1 and no error types. Both sources are pinned to exact Hub commits.
+
+## Experiments
+
+Training ran on a Kaggle notebook with 2×NVIDIA T4 GPUs in fp16, with seed 42. Stage 1 used an effective batch of 32, learning rate 3e-5 with linear decay and 6% warmup, 2 epochs, and checkpoints chosen by validation ROC-AUC for detecting *any* error. In stage 2, the six weights were fitted with L-BFGS-B within the bounds [0, 1], minimising binary cross-entropy between the score and the grammatical / ungrammatical label on the `stage2` split. As an ablation, we compare the tuned weights with the untuned rule (all wᵢ = 1).
+
+We evaluate on three test sets:
+
+1. the merged DaLAJ + ScaLA test split, overall and per source;
+2. the assignment's 120-example starter test set, run through the official `evaluate.py`;
+3. the starter baseline, as a reference.
+
+*TBD: what was tried and what did not work, e.g. tuned vs. all-ones weights, and the product vs. the linear rule.*
+
+## Results
+
+| Test set | Spearman | ROC-AUC | Samples/min | Hardware |
+|---|---|---|---|---|
+| Starter test (120) | TBD | TBD | TBD | TBD |
+| DaLAJ test | TBD | TBD | n/a | Kaggle T4 |
+| ScaLA test | TBD | TBD | n/a | Kaggle T4 |
+| Starter baseline | 0.528 | 0.783 | 714 | laptop CPU |
+
+Tuned weights: TBD. Stage-1 per-type F1 on the test set: spelling TBD, capitalization TBD, morphology TBD, lexical TBD, syntax TBD, punctuation TBD.
+
+## Limitations
+
+- **Sentence-level training.** Every training example is a single sentence, while the hidden test set also contains paragraphs. Incoherent but locally fluent text, such as the assignment's ~0.3 example, has no counterpart in the training data.
+- **Binary targets.** The weights are fitted to binary labels, so the score is not calibrated to a graded quality scale. The product rule does lower the score further for every additional detected error type, but two errors of the *same* type count once.
+- **Domain bias.** DaLAJ errors are learner errors. Errors that native speakers make (e.g. *de/dem*, *sär skrivning* in formal text) or that machine translation produces may be under-represented. ScaLA only adds artificial deletions and swaps.
+- **Rare types.** Capitalization has only 719 training examples, so its per-type predictions are the least reliable.
+- *TBD: concrete misjudged examples from the starter test set, with their scores.*
+
+## References
+
+- Volodina, E. et al. (2023). DaLAJ-GED: a dataset for grammatical error detection tasks on Swedish. *NEALT Proceedings*.
+- Berdičevskis, A. et al. (2023). Superlim: a Swedish language understanding evaluation benchmark. *EMNLP*.
+- Nielsen, D. (2023). ScandEval: a benchmark for Scandinavian natural language processing. *NoDaLiDa*.
+- Warner, B. et al. (2024). Smarter, better, faster, longer: a modern bidirectional encoder (ModernBERT). *arXiv:2412.13663*.
