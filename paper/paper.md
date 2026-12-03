@@ -19,7 +19,7 @@ Splitting the work into error detection and scoring gives the model explicit sup
 
 ## Data
 
-We combine two public acceptability datasets and keep their official splits (dataset on the Hub: `HF_USERNAME/swedish-grammaticality`):
+We combine two public acceptability datasets and keep their official splits (dataset on the Hub: `TanmayKr/swedish-grammaticality`):
 
 - **DaLAJ-GED** (SuperLim 2; CC BY 4.0) contains sentences from the SweLL learner corpus. Each incorrect sentence carries one real learner error, and the correct sentences come from COCTAILL course texts. Its SweLL tags give our error types directly: M → morphology, L → lexical, S → syntax, P → punctuation. Orthographic errors (O) become *capitalization* when the error and its correction differ only in letter case (`även → Även`), and *spelling* otherwise.
 - **ScaLA-sv** (CC BY-SA 4.0) contains UD Swedish-Talbanken sentences, half of them corrupted by deleting a word or swapping two neighbouring words. We label these corruptions as *syntax*.

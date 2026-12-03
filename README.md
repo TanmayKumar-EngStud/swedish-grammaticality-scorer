@@ -2,8 +2,8 @@
 
 Reads Swedish text and returns a score from 0 to 1: well-written Swedish scores high, text with grammatical errors scores low. Built for the [Swedish Grammaticality Scoring assignment](https://nicher92.github.io/swedish_correctness_classifier/).
 
-- **Model:** [`HF_USERNAME/swedish-grammaticality-modernbert-large`](https://huggingface.co/HF_USERNAME/swedish-grammaticality-modernbert-large), 395M parameters
-- **Data:** [`HF_USERNAME/swedish-grammaticality`](https://huggingface.co/datasets/HF_USERNAME/swedish-grammaticality)
+- **Model:** [`TanmayKr/swedish-grammaticality-modernbert-large`](https://huggingface.co/TanmayKr/swedish-grammaticality-modernbert-large), 395M parameters
+- **Data:** [`TanmayKr/swedish-grammaticality`](https://huggingface.co/datasets/TanmayKr/swedish-grammaticality)
 - **Paper:** [`paper/paper.md`](paper/paper.md)
 
 ## Quick start
@@ -60,9 +60,9 @@ The published model was trained in a Kaggle notebook on 2×T4 GPUs: open [`noteb
 
 ```bash
 pip install -r requirements.txt
-python data.py --push-to-hub HF_USERNAME/swedish-grammaticality
+python data.py --push-to-hub TanmayKr/swedish-grammaticality
 torchrun --nproc_per_node 2 train.py          # or: python train.py  (one GPU)
-python fit_weights.py --push-to-hub HF_USERNAME/swedish-grammaticality-modernbert-large
+python fit_weights.py --push-to-hub TanmayKr/swedish-grammaticality-modernbert-large
 ```
 
 | Stage 1 setting | Value |

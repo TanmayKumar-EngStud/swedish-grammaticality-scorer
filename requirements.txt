@@ -1,5 +1,8 @@
-# Pinned versions used to train and evaluate the published model (Python 3.11).
-torch==2.15.0
+# Pinned versions used to train and evaluate the published model (Python 3.11-3.13).
+# torch and torchvision are pinned as a matched pair: transformers imports torchvision when it is
+# installed, and a torchvision built for another torch version breaks that import.
+torch==2.14.0
+torchvision==0.29.0
 transformers==5.25.1
 datasets==5.2.0
 accelerate==1.16.0

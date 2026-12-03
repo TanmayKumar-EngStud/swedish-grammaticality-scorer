@@ -21,7 +21,7 @@ from huggingface_hub import hf_hub_download
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 # Set GRAMMAR_MODEL to use a local checkpoint, e.g. when running the starter evaluate.py.
-DEFAULT_MODEL = os.environ.get("GRAMMAR_MODEL", "HF_USERNAME/swedish-grammaticality-modernbert-large")
+DEFAULT_MODEL = os.environ.get("GRAMMAR_MODEL", "TanmayKr/swedish-grammaticality-modernbert-large")
 WEIGHTS_FILE = "error_weights.json"
 
 
