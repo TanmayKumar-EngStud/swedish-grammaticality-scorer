@@ -38,18 +38,18 @@ We evaluate on three test sets:
 2. the assignment's 120-example starter test set, run through the official `evaluate.py`;
 3. the starter baseline, as a reference.
 
-*TBD: what was tried and what did not work, e.g. tuned vs. all-ones weights, and the product vs. the linear rule.*
+*TBD (v2): graded synthetic errors and a direct score output, compared with this version.*
 
 ## Results
 
 | Test set | Spearman | ROC-AUC | Samples/min | Hardware |
 |---|---|---|---|---|
-| Starter test (120) | TBD | TBD | TBD | TBD |
-| DaLAJ test | TBD | TBD | n/a | Kaggle T4 |
-| ScaLA test | TBD | TBD | n/a | Kaggle T4 |
+| Starter test (120), official `evaluate.py` | 0.804 | 0.958 | 355 | Kaggle, 1×T4 |
+| DaLAJ test | 0.774 | 0.947 | n/a | Kaggle, 1×T4 |
+| ScaLA test | 0.794 | 0.958 | n/a | Kaggle, 1×T4 |
 | Starter baseline | 0.528 | 0.783 | 714 | laptop CPU |
 
-Tuned weights: TBD. Stage-1 per-type F1 on the test set: spelling TBD, capitalization TBD, morphology TBD, lexical TBD, syntax TBD, punctuation TBD.
+Samples per minute include model loading, which dominates on 120 texts. Stage 1 detects *some* error with a test ROC-AUC of 0.951; per-type F1 is spelling 0.75, capitalization 0.81, morphology 0.75, lexical 0.31, syntax 0.81 and punctuation 0.64. Lexical errors are hardest: the sentence is often well-formed and only the word choice is wrong, which needs meaning rather than form. The fitted weights are spelling 0.66, morphology 0.71, lexical 0.73 and syntax 0.75. Capitalization and punctuation stay at the bound of 1.0, because the starter examples contain neither, so those two weights are not identified by the data. On the binary DaLAJ/ScaLA test, the untuned rule (all wᵢ = 1) is marginally better (ROC-AUC 0.954 vs 0.952): the tuned weights trade a little binary separation for scores on the graded starter scale.
 
 ## Limitations
 
@@ -57,7 +57,7 @@ Tuned weights: TBD. Stage-1 per-type F1 on the test set: spelling TBD, capitaliz
 - **Binary targets.** The weights are fitted to binary labels, so the score is not calibrated to a graded quality scale. The product rule does lower the score further for every additional detected error type, but two errors of the *same* type count once.
 - **Domain bias.** DaLAJ errors are learner errors. Errors that native speakers make (e.g. *de/dem*, *sär skrivning* in formal text) or that machine translation produces may be under-represented. ScaLA only adds artificial deletions and swaps.
 - **Rare types.** Capitalization has only 719 training examples, so its per-type predictions are the least reliable.
-- *TBD: concrete misjudged examples from the starter test set, with their scores.*
+- **Missed errors in native-style text.** The starter-test texts scored worst are all errors the model missed, in short sentences: *"Har du sett mitt nya cykel?"* (gold 0.40, predicted 0.90), *"Konstnären arbetade … med den enorma målning"* (0.40 vs 1.00), *"Priserna på el har stigat"* (0.40 vs 0.99), *"Oss två borde prata."* (0.45 vs 0.90), *"Gör ont."* (0.35 vs 0.97). Learner sentences rarely contain exactly these agreement, verb-form and pronoun-case slips, so stage 1 is confident the text is fine.
 
 ## References
 

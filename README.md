@@ -92,11 +92,19 @@ The training scripts also write `stage1_metrics.json` and `stage2_metrics.json` 
 
 ## Results
 
+Model revision [`977fadb`](https://huggingface.co/TanmayKr/swedish-grammaticality-modernbert-large/tree/977fadbdb602abfee3d1b0eb0917b395660f5dc6):
+
 | Test set | Spearman | ROC-AUC | Samples/min | Hardware |
 |---|---|---|---|---|
-| Starter `test.jsonl` (120) | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| DaLAJ + ScaLA test (6,418) | _TBD_ | _TBD_ | n/a | Kaggle T4 |
+| Starter `test.jsonl` (120), official `evaluate.py` | **0.804** | **0.958** | 355 | Kaggle, 1×T4 |
+| DaLAJ + ScaLA test (6,418) | 0.782 | 0.952 | n/a | Kaggle, 1×T4 |
+| &nbsp;&nbsp;DaLAJ only | 0.774 | 0.947 | n/a | |
+| &nbsp;&nbsp;ScaLA only | 0.794 | 0.958 | n/a | |
 | Starter baseline (frozen ModernBERT + SVR) | 0.528 | 0.783 | 714 | laptop CPU |
+
+Samples per minute come from `evaluate.py`, whose timing includes loading the model; on 120 texts that dominates. On DaLAJ + ScaLA the targets are binary, so Spearman there measures how well the score separates the two classes.
+
+Stage 1 alone, on the DaLAJ + ScaLA test split: ROC-AUC 0.951 for "contains an error", per-type F1 spelling 0.75, capitalization 0.81, morphology 0.75, lexical 0.31, syntax 0.81, punctuation 0.64. The fitted weights are spelling 0.66, morphology 0.71, lexical 0.73, syntax 0.75; capitalization and punctuation stay at the upper bound of 1.0 because the starter examples contain no such errors.
 
 ## Repository layout
 

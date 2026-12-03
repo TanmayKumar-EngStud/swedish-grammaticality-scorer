@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from huggingface_hub import upload_folder
+from huggingface_hub import create_repo, upload_folder
 from scipy.optimize import minimize
 from scipy.stats import spearmanr
 from sklearn.metrics import accuracy_score, roc_auc_score
@@ -88,6 +88,7 @@ def main():
     print(f"Wrote {folder / WEIGHTS_FILE} (fitted on {args.fit_on})")
 
     if args.push_to_hub:
+        create_repo(args.push_to_hub, exist_ok=True)  # upload_folder fails with 404 on a repo that does not exist yet
         upload_folder(repo_id=args.push_to_hub, folder_path=folder, ignore_patterns=["training_args.bin"],
                       commit_message="Upload ModernBERT error-type model and tuned error weights")
         print(f"Pushed to https://huggingface.co/{args.push_to_hub}")
