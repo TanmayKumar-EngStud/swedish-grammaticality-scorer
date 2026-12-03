@@ -7,6 +7,12 @@ The model is a standard multi-label sequence classifier: one sigmoid output per 
 (spelling, capitalization, morphology, lexical, syntax, punctuation). Stage 2, the score that
 combines these probabilities, is fitted afterwards by fit_weights.py.
 
+Two details make the new classification head train quickly:
+  * its output layer starts with zero weights and a bias equal to the log-odds of each error
+    type's frequency in the training split, so the model starts by predicting those base rates
+    instead of large random scores;
+  * the head trains with a higher learning rate (--head-lr) than the pre-trained encoder (--lr).
+
 The defaults are the settings used for the published model. All random seeds are fixed, so a
 rerun on the same hardware and library versions reproduces it.
 """
@@ -15,11 +21,15 @@ import argparse
 import json
 import os
 
-import numpy as np
-import torch
-from datasets import DatasetDict, load_dataset, load_from_disk
-from sklearn.metrics import f1_score, roc_auc_score
-from transformers import (
+# Must be set before torch starts CUDA: lets the allocator grow segments instead of fragmenting,
+# which avoids out-of-memory errors on batches of unusually long texts.
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+from datasets import DatasetDict, load_dataset, load_from_disk  # noqa: E402
+from sklearn.metrics import f1_score, roc_auc_score  # noqa: E402
+from transformers import (  # noqa: E402
     AutoModelForSequenceClassification,
     AutoTokenizer,
     DataCollatorWithPadding,
@@ -28,8 +38,9 @@ from transformers import (
     set_seed,
 )
 
-from data import ERROR_TYPES
+from data import ERROR_TYPES  # noqa: E402
 
+HEAD_PREFIXES = ("head.", "classifier.")  # the newly initialised layers on top of the encoder
 BASE_MODEL = "AI-Sweden-Models/ModernBERT-large"
 BASE_REVISION = "0a09cfa4497b5bd27de448bdfee168f300dea96d"
 
@@ -39,8 +50,10 @@ def parse_args():
     p.add_argument("--dataset", default="data/processed", help="local dir from data.py, or a Hub dataset ID")
     p.add_argument("--output-dir", default="outputs/stage1")
     p.add_argument("--batch-size", type=int, default=32, help="effective batch size")
-    p.add_argument("--per-device-batch-size", type=int, default=16, help="lower it if you run out of GPU memory")
-    p.add_argument("--lr", type=float, default=3e-5)
+    p.add_argument("--per-device-batch-size", type=int, default=8,
+                   help="texts per GPU per step; gradients are accumulated up to --batch-size")
+    p.add_argument("--lr", type=float, default=3e-5, help="learning rate of the pre-trained encoder")
+    p.add_argument("--head-lr", type=float, default=1e-3, help="learning rate of the new classification head")
     p.add_argument("--epochs", type=float, default=2)
     p.add_argument("--warmup-ratio", type=float, default=0.06)
     p.add_argument("--weight-decay", type=float, default=0.01)
@@ -75,6 +88,25 @@ def compute_metrics(eval_pred) -> dict:
     }
 
 
+def prior_logits(labels: np.ndarray) -> np.ndarray:
+    """Log-odds of each error type's frequency: the bias that predicts the base rate for every text."""
+    rate = np.clip(labels.mean(axis=0), 1e-4, 1 - 1e-4)
+    return np.log(rate / (1 - rate))
+
+
+def build_optimizer(model: torch.nn.Module, lr: float, head_lr: float, weight_decay: float) -> torch.optim.AdamW:
+    """AdamW with a higher learning rate for the new head; no weight decay on biases and norm weights."""
+    groups = {}
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            key = (name.startswith(HEAD_PREFIXES), param.ndim > 1)
+            groups.setdefault(key, []).append(param)
+    return torch.optim.AdamW([
+        {"params": params, "lr": head_lr if is_head else lr, "weight_decay": weight_decay if decays else 0.0}
+        for (is_head, decays), params in groups.items()
+    ])
+
+
 def precision_flags() -> dict:
     if not torch.cuda.is_available():
         return {}
@@ -106,6 +138,12 @@ def main():
         id2label=dict(enumerate(ERROR_TYPES)),
         label2id={name: i for i, name in enumerate(ERROR_TYPES)},
     )
+    # The default initialisation gives large random logits (std ~4) that the encoder's small learning
+    # rate takes thousands of steps to undo. Start from "predict each type's base rate" instead.
+    with torch.no_grad():
+        model.classifier.weight.zero_()
+        model.classifier.bias.copy_(torch.from_numpy(prior_logits(np.array(data["train"]["labels"]))))
+    optimizer = build_optimizer(model, args.lr, args.head_lr, args.weight_decay)
 
     training_args = TrainingArguments(
         output_dir=args.output_dir,
@@ -116,8 +154,7 @@ def main():
         num_train_epochs=args.epochs,
         max_steps=args.max_steps,
         warmup_steps=args.warmup_ratio,  # a float below 1 is read as a fraction of all steps
-        weight_decay=args.weight_decay,
-        lr_scheduler_type="linear",
+        lr_scheduler_type="linear",  # scales both learning rates of build_optimizer alike
         eval_strategy="steps",
         eval_steps=args.eval_steps,
         save_strategy="steps",
@@ -140,6 +177,7 @@ def main():
         data_collator=DataCollatorWithPadding(tokenizer),
         processing_class=tokenizer,
         compute_metrics=compute_metrics,
+        optimizers=(optimizer, None),  # None: Trainer builds the warmup + linear-decay schedule
     )
     trainer.train()
 

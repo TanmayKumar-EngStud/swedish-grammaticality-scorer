@@ -67,8 +67,9 @@ python fit_weights.py --push-to-hub TanmayKr/swedish-grammaticality-modernbert-l
 
 | Stage 1 setting | Value |
 |---|---|
-| Effective batch size | 32 (16 per GPU × 2 GPUs) |
-| Learning rate | 3e-5, linear decay, 6% warmup |
+| Effective batch size | 32 (8 per GPU × 2 GPUs × 2 accumulation steps) |
+| Learning rate | 3e-5 for the encoder, 1e-3 for the new head; linear decay, 6% warmup |
+| Head initialisation | zero output weights; output bias at the log-odds of each error type's training frequency |
 | Epochs | 2 |
 | Max length | 256 tokens |
 | Weight decay | 0.01 |
