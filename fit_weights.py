@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 from huggingface_hub import create_repo, upload_folder
+from transformers.utils import logging as hf_logging
 from scipy.optimize import minimize
 from scipy.stats import spearmanr
 from sklearn.metrics import accuracy_score, roc_auc_score
@@ -52,6 +53,24 @@ def metrics(scores: np.ndarray, labels: np.ndarray, targets: np.ndarray) -> dict
     }
 
 
+RULE_NAMES = {"starter": "weights fitted on starter", "stage2": "weights fitted on stage2",
+              "all_ones": "all weights 1", "score_output": "score output"}
+
+
+def print_report(report: dict, names: list[str]) -> None:
+    """The weights, then Spearman / ROC-AUC of every scoring rule on each split (details: stage2_metrics.json)."""
+    fits = list(report["weights"])
+    print(f"{'error type':<16}" + "".join(f"{f:>10}" for f in fits))
+    for name in names:
+        print(f"{name:<16}" + "".join(f"{report['weights'][f][name]:>10.2f}" for f in fits))
+    splits = ("starter", "validation", "test")
+    rules = [r for r in RULE_NAMES if r in report["test"]]
+    print(f"\n{'Spearman / ROC-AUC':<26}" + "".join(f"{s:>16}" for s in splits))
+    for rule in rules:
+        cells = [f"{report[s][rule]['spearman']:.3f} / {report[s][rule]['roc_auc']:.3f}" for s in splits]
+        print(f"{RULE_NAMES[rule]:<26}" + "".join(f"{c:>16}" for c in cells))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", default="outputs/stage1/final", help="stage-1 model folder")
@@ -62,6 +81,8 @@ def main():
     parser.add_argument("--max-samples", type=int, help="shrink every split, for quick smoke tests")
     args = parser.parse_args()
 
+    hf_logging.set_verbosity_error()
+    hf_logging.disable_progress_bar()
     data = load_data(args.dataset, args.max_samples)
     tokenizer, model = load_model(args.model)
     names = error_types(model)
@@ -88,7 +109,7 @@ def main():
             for source in sorted(set(sources)) if len(set(sources)) > 1 else []:
                 keep = sources == source
                 report[split][f"{name}_{source}"] = metrics(values[keep], labels[keep], targets[keep])
-    print(json.dumps(report, indent=2))
+    print_report(report, names)
 
     weights = candidates[args.fit_on]
     folder = Path(args.model)

@@ -23,6 +23,8 @@ rerun on the same hardware and library versions reproduces it.
 import argparse
 import json
 import os
+import time
+import warnings
 
 # Must be set before torch starts CUDA: lets the allocator grow segments instead of fragmenting,
 # which avoids out-of-memory errors on batches of unusually long texts.
@@ -30,6 +32,7 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+import datasets  # noqa: E402
 from datasets import DatasetDict, load_dataset, load_from_disk  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 from sklearn.metrics import f1_score, roc_auc_score  # noqa: E402
@@ -37,10 +40,13 @@ from transformers import (  # noqa: E402
     AutoModelForSequenceClassification,
     AutoTokenizer,
     DataCollatorWithPadding,
+    PrinterCallback,
     Trainer,
+    TrainerCallback,
     TrainingArguments,
     set_seed,
 )
+from transformers.utils import logging as hf_logging  # noqa: E402
 
 from corrupt import SCORE_BY_ERRORS  # noqa: E402
 from data import ERROR_TYPES  # noqa: E402
@@ -66,9 +72,12 @@ def parse_args():
     p.add_argument("--weight-decay", type=float, default=0.01)
     p.add_argument("--max-length", type=int, default=256)
     p.add_argument("--eval-steps", type=int, default=500)
+    p.add_argument("--log-steps", type=int, default=100, help="print the training loss every N steps")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--max-train-samples", type=int, help="shrink every split, for quick smoke tests")
     p.add_argument("--max-steps", type=int, default=-1, help="stop early, for quick smoke tests")
+    p.add_argument("--verbose", action="store_true",
+                   help="keep the library warnings, progress bars and Trainer's own log lines")
     return p.parse_args()
 
 
@@ -136,8 +145,79 @@ def n_devices() -> int:
     return max(1, torch.cuda.device_count())  # one process; Trainer splits batches over all GPUs
 
 
+class GradedTrainer(Trainer):
+    """Trainer that reports the training loss per batch, comparable with the validation loss.
+
+    For a model whose forward() takes **kwargs, Trainer expects the model to divide its loss by the
+    number of items in the whole accumulated batch, so it does not divide by the number of
+    accumulation steps itself. ModernBERT's classification loss is a plain mean, so Trainer's logged
+    training loss is the *sum* over the accumulated batches. Only the report is corrected here; the
+    gradients are left as they are (a constant scale, which Adam all but ignores), so training is
+    unchanged.
+    """
+
+    def log(self, logs: dict, *args, **kwargs):
+        if self.model_accepts_loss_kwargs and self.compute_loss_func is None:
+            steps = self.args.gradient_accumulation_steps
+            logs = {k: v / steps if k in ("loss", "train_loss") else v for k, v in logs.items()}
+        super().log(logs, *args, **kwargs)
+
+
+class CompactLog(TrainerCallback):
+    """One table row per log step instead of Trainer's dictionaries; only the main process prints."""
+
+    HEADER = (f"{'step':>6} {'epoch':>6} | {'train loss':>10} {'lr':>8} | {'val loss':>8} {'Spearman':>8} "
+              f"{'err AUC':>7} {'macro F1':>8} | {'elapsed':>8}")
+
+    def __init__(self):
+        self.start, self.best = time.time(), None
+
+    def elapsed(self) -> str:
+        return time.strftime("%H:%M:%S", time.gmtime(time.time() - self.start))
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        if state.is_world_process_zero:
+            print(f"{state.max_steps} steps, {args.num_train_epochs:g} epochs, validation every {args.eval_steps} steps\n"
+                  f"{self.HEADER}\n{'-' * len(self.HEADER)}", flush=True)
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if not state.is_world_process_zero or not logs:
+            return
+        step, epoch, blank = f"{state.global_step:>6}", f"{state.epoch:>6.2f}", " " * 19
+        if "loss" in logs:
+            print(f"{step} {epoch} | {logs['loss']:>10.4f} {logs['learning_rate']:>8.1e} | {'':>34} | "
+                  f"{self.elapsed():>8}", flush=True)
+        elif "eval_loss" in logs:
+            spearman = logs["eval_spearman"]
+            mark = "  * best" if self.best is None or spearman > self.best else ""
+            self.best = max(spearman, self.best or spearman)
+            print(f"{step} {epoch} | {blank} | {logs['eval_loss']:>8.4f} {spearman:>8.3f} {logs['eval_error_auc']:>7.3f} "
+                  f"{logs['eval_macro_f1']:>8.3f} | {self.elapsed():>8}{mark}", flush=True)
+        elif "train_runtime" in logs:
+            print(f"{'-' * len(self.HEADER)}\nTraining done in {self.elapsed()}; mean training loss "
+                  f"{logs['train_loss']:.4f}; best validation Spearman {self.best:.3f}", flush=True)
+
+
+def quiet() -> None:
+    """Hide the library warnings and progress bars, which drown the training log in a notebook."""
+    warnings.filterwarnings("ignore")
+    hf_logging.set_verbosity_error()
+    hf_logging.disable_progress_bar()  # "Loading weights", "Writing model shards"
+    datasets.disable_progress_bars()
+
+
+def print_test_results(results: dict, sizes: dict) -> None:
+    print(f"\n{'test set':<10} {'texts':>6} {'Spearman':>8} {'err AUC':>7} {'type AUC':>8} {'macro F1':>8}")
+    for name, r in results.items():
+        cells = [f"{r[f'test_{k}']:>{w}.3f}" for k, w in
+                 (("spearman", 8), ("error_auc", 7), ("type_auc", 8), ("macro_f1", 8))]
+        print(f"{name:<10} {sizes[name]:>6} " + " ".join(cells))
+
+
 def main():
     args = parse_args()
+    if not args.verbose:
+        quiet()
     set_seed(args.seed)  # python, numpy and torch
 
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
@@ -180,13 +260,14 @@ def main():
         save_only_model=True,  # no optimizer state: 1.6 GB per checkpoint instead of ~5 GB (Kaggle has 20 GB)
         load_best_model_at_end=True,
         metric_for_best_model="spearman",
-        logging_steps=50,
+        logging_steps=args.log_steps,
+        disable_tqdm=not args.verbose,
         seed=args.seed,
         data_seed=args.seed,
         report_to="none",
         **precision_flags(),
     )
-    trainer = Trainer(
+    trainer = GradedTrainer(
         model=model,
         args=training_args,
         train_dataset=data["train"],
@@ -196,17 +277,20 @@ def main():
         compute_metrics=compute_metrics,
         optimizers=(optimizer, None),  # None: Trainer builds the warmup + linear-decay schedule
     )
+    if not args.verbose:
+        trainer.remove_callback(PrinterCallback)  # Trainer's raw dictionaries; CompactLog replaces them
+        trainer.add_callback(CompactLog())
     trainer.train()
 
     # Test-set metrics from the best checkpoint, overall and per source.
     test = data["test"]
-    results = {"all": trainer.evaluate(test, metric_key_prefix="test")}
+    results, sizes = {"all": trainer.evaluate(test, metric_key_prefix="test")}, {"all": len(test)}
     for source in sorted(set(test["source"])):
         subset = test.filter(lambda r: r["source"] == source, keep_in_memory=True)
-        results[source] = trainer.evaluate(subset, metric_key_prefix="test")
+        results[source], sizes[source] = trainer.evaluate(subset, metric_key_prefix="test"), len(subset)
 
     if trainer.is_world_process_zero():
-        print(json.dumps(results, indent=2))
+        print_test_results(results, sizes)
         final_dir = os.path.join(args.output_dir, "final")
         trainer.save_model(final_dir)
         with open(os.path.join(final_dir, "stage1_metrics.json"), "w") as f:
