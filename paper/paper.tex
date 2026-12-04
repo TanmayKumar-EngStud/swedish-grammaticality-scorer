@@ -23,7 +23,7 @@
 
 \section{Implementation}
 
-We fine-tune \textbf{AI-Sweden-Models/ModernBERT-large} (395M parameters), a Swedish encoder, as a classifier with one sigmoid output per error type. The code is a small Python pipeline:
+I fine-tune \textbf{AI-Sweden-Models/ModernBERT-large} (395M parameters), a Swedish encoder, as a classifier with one sigmoid output per error type. The code is a small Python pipeline:
 \begin{itemize}
   \item \code{data.py} builds the dataset;
   \item \code{train.py} fine-tunes the model with the Hugging Face Trainer;
@@ -38,12 +38,12 @@ Training ran in a Kaggle notebook on 2$\times$T4 GPUs. Model and data are on the
 
 \section{Data}
 
-We merge two public Swedish acceptability datasets and keep their official splits:
+I merge two public Swedish acceptability datasets and keep their official splits:
 \begin{itemize}
   \item \textbf{DaLAJ-GED}: learner sentences with one real error each, tagged by kind;
   \item \textbf{ScaLA-sv}: treebank sentences, half corrupted by deleting or swapping words.
 \end{itemize}
-Their tags give each wrong sentence an error type: spelling, capitalization, morphology, lexical, syntax or punctuation. The assignment's 478 graded starter examples are kept apart; we use them only to fit the score in approach~1. The starter test set is used only for evaluation.
+Their tags give each wrong sentence an error type: spelling, capitalization, morphology, lexical, syntax or punctuation. The assignment's 478 graded starter examples are kept apart; I use them only to fit the score in approach~1. The starter test set is used only for evaluation.
 
 \section{Approach 1: error types, then a weighted score}
 
@@ -73,7 +73,7 @@ The model separates correct from incorrect text well, but its scores were too co
 
 \section{Approach 2: graded synthetic errors and a direct score}
 
-To teach the model degrees of wrongness, \code{corrupt.py} copies every correct sentence and injects one to three errors. The copies get the assignment's graded targets: 0.39, 0.23 and 0.09 for one, two and three errors, and 0.0 for word salad. Most injected errors are real learner errors from DaLAJ moved into new sentences. Rules add the error kinds the starter examples show, such as wrong word forms, pronoun case and word order. This adds 18.5k synthetic training texts.
+To teach the model degrees of wrongness, I wrote \code{corrupt.py}, which copies every correct sentence and injects one to three errors. The copies get the assignment's graded targets: 0.39, 0.23 and 0.09 for one, two and three errors, and 0.0 for word salad. Most injected errors are real learner errors from DaLAJ moved into new sentences. Rules add the error kinds the starter examples show, such as wrong word forms, pronoun case and word order. This adds 18.5k synthetic training texts.
 
 The model gets two new outputs:
 \begin{itemize}
@@ -97,7 +97,7 @@ ScaLA test & 0.778 & 0.949 & 0.794 / 0.958 \\
 \end{tabular}
 \end{table}
 
-On the starter test, the mean distance to the gold score halved (0.121 $\to$ 0.064), and only 5 texts with errors still score as good (Figure~\ref{fig:starter}). The model ran at 880 samples per minute on one T4, including model loading. On our test split, the direct score (Spearman 0.809) also beats approach~1's weighted product over the same model's error types (0.774--0.781). The cost is a small drop on single-error learner and treebank sentences.
+On the starter test, the mean distance to the gold score halved (0.121 $\to$ 0.064), and only 5 texts with errors still score as good (Figure~\ref{fig:starter}). The model ran at 880 samples per minute on one T4, including model loading. On my test split, the direct score (Spearman 0.809) also beats approach~1's weighted product over the same model's error types (0.774--0.781). The cost is a small drop on single-error learner and treebank sentences.
 
 Two weaknesses remain:
 \begin{itemize}
