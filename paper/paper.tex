@@ -80,7 +80,7 @@ The model gets two new outputs:
   \item a \textbf{score} output, trained on the graded target;
   \item an \emph{other} error type, for text that is wrong without breaking one rule.
 \end{itemize}
-This is multi-task learning: all eight outputs (seven error types and the score) read from the same encoder and share one loss. For the score, it is the graded target. \code{predict.py} returns only the score output; the error types explain it. I did not test whether they also make the score more accurate. The architecture and training settings are otherwise unchanged, except that the checkpoint is now chosen by validation Spearman.
+This is multi-task learning: all eight outputs (seven error types and the score) read from the same encoder and share one loss. \code{predict.py} returns only the score output; the error types explain it. I did not test whether they also make the score more accurate. The architecture and training settings are otherwise unchanged, except that the checkpoint is now chosen by validation Spearman.
 
 \section{Approach 2: results}
 
