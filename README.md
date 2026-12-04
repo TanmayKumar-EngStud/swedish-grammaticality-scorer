@@ -4,7 +4,7 @@ Reads Swedish text and returns a score from 0 to 1: well-written Swedish scores 
 
 - **Model:** [`TanmayKr/swedish-grammaticality-modernbert-large`](https://huggingface.co/TanmayKr/swedish-grammaticality-modernbert-large), 395M parameters
 - **Data:** [`TanmayKr/swedish-grammaticality`](https://huggingface.co/datasets/TanmayKr/swedish-grammaticality)
-- **Paper:** [`paper/paper.md`](paper/paper.md)
+- **Paper:** [`paper/paper.tex`](paper/paper.tex) (LaTeX; build with `pdflatex paper.tex` inside `paper/`)
 
 ## Quick start
 
@@ -119,5 +119,5 @@ fit_weights.py                 fit the product rule over the error types, for co
 predict.py                     the submission interface
 tests/                         unit tests (python -m pytest -q tests)
 notebooks/train_kaggle.ipynb   end-to-end training on Kaggle
-paper/paper.md                 the short paper
+paper/paper.tex                the short paper (LaTeX)
 ```
