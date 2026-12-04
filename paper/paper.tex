@@ -77,10 +77,10 @@ To teach the model degrees of wrongness, I wrote \code{corrupt.py}, which copies
 
 The model gets two new outputs:
 \begin{itemize}
-  \item a \textbf{score} output, trained directly on the graded target (binary cross-entropy accepts soft targets);
+  \item a \textbf{score} output, trained on the graded target;
   \item an \emph{other} error type, for text that is wrong without breaking one rule.
 \end{itemize}
-The architecture and training settings are unchanged, except that the checkpoint is now chosen by validation Spearman.
+This is multi-task learning: all eight outputs (seven error types and the score) read from the same encoder and share one loss. For the score, it is the graded target. \code{predict.py} returns only the score output; the error types explain it. I did not test whether they also make the score more accurate. The architecture and training settings are otherwise unchanged, except that the checkpoint is now chosen by validation Spearman.
 
 \section{Approach 2: results}
 
@@ -97,19 +97,12 @@ ScaLA test & 0.778 & 0.949 & 0.794 / 0.958 \\
 \end{tabular}
 \end{table}
 
-On the starter test, the mean distance to the gold score halved (0.121 $\to$ 0.064), and only 5 texts with errors still score as good (Figure~\ref{fig:starter}). The model ran at 880 samples per minute on one T4, including model loading. On my test split, the direct score (Spearman 0.809) also beats approach~1's weighted product over the same model's error types (0.774--0.781). The cost is a small drop on single-error learner and treebank sentences.
+On the starter test, the mean distance to the gold score halved (0.121 $\to$ 0.064), and only 5 texts with errors still score as good, against 14 before. The model ran at 880 samples per minute on one T4, including model loading. On my test split, the direct score (Spearman 0.809) also beats approach~1's weighted product over the same model's error types (0.774--0.781). The cost is a small drop on single-error learner and treebank sentences.
 
 Two weaknesses remain:
 \begin{itemize}
   \item Texts with three errors score 0.19 on average instead of 0.09, so the model ranks degrees of badness less well than it separates good from bad.
   \item A few short native-style slips are still missed, for example \emph{``med den enorma målning''}.
 \end{itemize}
-
-\begin{figure}[!htb]
-\centering
-\includegraphics[width=0.72\linewidth]{figures/v1_vs_v2_starter_test.png}
-\caption{Predicted vs gold scores on the starter test, texts sorted by gold score; approach 1 (top) and approach 2 (bottom).}
-\label{fig:starter}
-\end{figure}
 
 \end{document}

@@ -4,7 +4,7 @@ Reads Swedish text and returns a score from 0 to 1: well-written Swedish scores 
 
 - **Model:** [`TanmayKr/swedish-grammaticality-modernbert-large`](https://huggingface.co/TanmayKr/swedish-grammaticality-modernbert-large), 395M parameters
 - **Data:** [`TanmayKr/swedish-grammaticality`](https://huggingface.co/datasets/TanmayKr/swedish-grammaticality)
-- **Paper:** [`paper/paper.tex`](paper/paper.tex) (LaTeX; build with `pdflatex paper.tex` inside `paper/`)
+- **Paper:** [`paper/paper.pdf`](paper/paper.pdf) (source: [`paper/paper.tex`](paper/paper.tex); build with `pdflatex paper.tex` inside `paper/`)
 
 ## Quick start
 
@@ -107,8 +107,6 @@ Samples per minute come from `evaluate.py`, whose timing includes loading the mo
 
 On the starter test, the mean absolute error to the gold score halved (0.121 → 0.064), and bad texts scored as good (≥ 0.7) fell from 14 to 5; no good text scores below 0.84. On the test split, the score output (Spearman 0.809) beats every product rule over the error-type outputs (0.774–0.781). Error types on the synthetic test rows: macro F1 0.82, *other* 0.84, lexical 0.76.
 
-![v1 and v2 against the gold scores of the starter test](paper/figures/v1_vs_v2_starter_test.png)
-
 ## Repository layout
 
 ```
@@ -119,5 +117,5 @@ fit_weights.py                 fit the product rule over the error types, for co
 predict.py                     the submission interface
 tests/                         unit tests (python -m pytest -q tests)
 notebooks/train_kaggle.ipynb   end-to-end training on Kaggle
-paper/paper.tex                the short paper (LaTeX)
+paper/paper.pdf                the short paper (source: paper/paper.tex)
 ```
