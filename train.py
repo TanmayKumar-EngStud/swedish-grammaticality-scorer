@@ -210,7 +210,8 @@ def main():
         final_dir = os.path.join(args.output_dir, "final")
         trainer.save_model(final_dir)
         with open(os.path.join(final_dir, "stage1_metrics.json"), "w") as f:
-            json.dump({"args": vars(args), "results": results}, f, indent=2)
+            # log_history: training loss every 50 steps and every validation result, for the loss curves.
+            json.dump({"args": vars(args), "results": results, "log_history": trainer.state.log_history}, f, indent=2)
         print(f"Saved model to {final_dir}")
 
 
