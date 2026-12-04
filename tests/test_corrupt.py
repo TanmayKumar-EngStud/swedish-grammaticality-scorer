@@ -1,7 +1,9 @@
 """Unit tests for the synthetic error injector in corrupt.py (no downloads needed)."""
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 from corrupt import OTHER, SALAD_SCORE, SCORE_BY_ERRORS, Corruptor, LearnerEdit, build_vocabulary, mine_edits, tidy
 
@@ -98,9 +100,16 @@ def test_build_vocabulary_drops_rare_short_and_frequent_words():
 
 def test_corrupt_does_not_depend_on_string_hashing():
     # Python randomises string hashes per process, which reorders sets; the output must not change.
-    code = ("from tests.test_corrupt import corruptor, LearnerEdit; "
+    code = ("from corrupt import Corruptor, LearnerEdit; "
             "edits = [LearnerEdit('i', 'på', ('lexical',), 20), LearnerEdit('en', 'ett', ('morphology',), 20)]; "
-            "print([corruptor(edits, s).corrupt('Idag regnar det i Stockholm och jag har en stor bil.') for s in range(30)])")
-    outputs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                              env={"PYTHONHASHSEED": str(seed), "PYTHONPATH": "."}).stdout for seed in range(4)}
+            f"vocabulary = {sorted(VOCABULARY)!r}; "
+            "print([Corruptor(edits, set(vocabulary), s).corrupt('Idag regnar det i Stockholm och jag har en stor bil.') "
+            "for s in range(30)])")
+    root = Path(__file__).resolve().parent.parent
+    outputs = set()
+    for seed in range(4):
+        env = {**os.environ, "PYTHONHASHSEED": str(seed), "PYTHONPATH": str(root)}
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=root)
+        assert result.returncode == 0, result.stderr
+        outputs.add(result.stdout)
     assert len(outputs) == 1
