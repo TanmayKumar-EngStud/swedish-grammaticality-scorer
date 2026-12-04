@@ -1,5 +1,8 @@
 """Unit tests for the synthetic error injector in corrupt.py (no downloads needed)."""
 
+import subprocess
+import sys
+
 from corrupt import OTHER, SALAD_SCORE, SCORE_BY_ERRORS, Corruptor, LearnerEdit, build_vocabulary, mine_edits, tidy
 
 VOCABULARY = {"stora", "stor", "stort", "bilen", "bil", "cykel", "cykeln", "sommarstuga", "sommar", "stuga",
@@ -91,3 +94,13 @@ def test_corrupt_scores_by_number_of_errors_and_is_deterministic():
 def test_build_vocabulary_drops_rare_short_and_frequent_words():
     sentences = ["Hon läser boken i parken."] * 5 + ["Han läser."] * 5
     assert build_vocabulary(sentences, min_count=5, skip_most_frequent=1) == {"boken", "parken"}
+
+
+def test_corrupt_does_not_depend_on_string_hashing():
+    # Python randomises string hashes per process, which reorders sets; the output must not change.
+    code = ("from tests.test_corrupt import corruptor, LearnerEdit; "
+            "edits = [LearnerEdit('i', 'på', ('lexical',), 20), LearnerEdit('en', 'ett', ('morphology',), 20)]; "
+            "print([corruptor(edits, s).corrupt('Idag regnar det i Stockholm och jag har en stor bil.') for s in range(30)])")
+    outputs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                              env={"PYTHONHASHSEED": str(seed), "PYTHONPATH": "."}).stdout for seed in range(4)}
+    assert len(outputs) == 1

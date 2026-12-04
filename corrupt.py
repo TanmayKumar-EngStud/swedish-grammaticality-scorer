@@ -57,6 +57,7 @@ ENDING_SWAPS = {("", "t"), ("", "a"), ("t", "a"), ("a", "ar"), ("a", "er"), ("d"
 # "ta buss"), so they are only swapped where the change is always wrong; see word_form.
 DEFINITE_SWAPS = {("", "en"), ("", "et"), ("", "n")}
 ENDING_SWAPS |= {(b, a) for a, b in ENDING_SWAPS | DEFINITE_SWAPS} | DEFINITE_SWAPS
+ENDING_SWAPS = sorted(ENDING_SWAPS)  # a fixed order: set order changes between runs (string hashing)
 ARTICLES = {"en", "ett"}
 DEFINITE_DETERMINERS = {"den", "det", "de"}
 # Closed-class words whose forms differ in gender, number or case: any other form of the group is wrong.
@@ -148,7 +149,7 @@ class Corruptor:
     # Each operation returns (new text, error types), or None when it does not apply to the text.
 
     def learner_edit(self, text: str):
-        candidates = [e for token in set(TOKEN.findall(text)) for e in self.edits_by_token.get(token, [])
+        candidates = [e for token in dict.fromkeys(TOKEN.findall(text)) for e in self.edits_by_token.get(token, [])
                       if self.patterns[e].search(text)]
         if not candidates:
             return None
